@@ -1,77 +1,117 @@
 /**
- * Snake Game Entity Definitions
+ * 2D Top-Down Shooter - Entity Definitions
  *
- * Components and entity type registrations for the snake game.
+ * Components and entity type registrations.
  */
 
+import * as modu from 'modu-engine';
 import {
-    Game,
-    Transform2D,
-    Body2D,
-    Player,
-    Sprite,
-    Camera2D,
-    BODY_KINEMATIC,
-    BODY_STATIC,
-    SHAPE_CIRCLE,
-    defineComponent,
-} from 'modu-engine';
-
-import {
-    BASE_HEAD_RADIUS,
-    BASE_SEGMENT_RADIUS,
-    INITIAL_LENGTH,
+    PLAYER_RADIUS,
+    BULLET_RADIUS,
+    BARRICADE_WIDTH,
+    BARRICADE_HEIGHT,
+    DIR_SCALE,
 } from './constants';
 
 // ============================================
-// Components (all fields default to i32/fixed-point for determinism)
+// Custom Components
 // ============================================
 
-export const SnakeHead = defineComponent('SnakeHead', {
-    length: INITIAL_LENGTH,
-    dirX: 1,
-    dirY: 0,
-    prevDirX: 1,
-    prevDirY: 0,
-    lastSpawnFrame: 0,
-    boostFrames: 0,
-    boosting: 0
+/**
+ * Shooter component for player entities.
+ * Tracks aim direction and shooting state.
+ * Direction values are scaled by DIR_SCALE (1000 = 1.0) for fixed-point math.
+ */
+export const Shooter = modu.defineComponent('Shooter', {
+    // Aim direction (scaled by DIR_SCALE)
+    aimDirX: DIR_SCALE,  // Start aiming right
+    aimDirY: 0,
+    // Previous aim direction (kept for schema compatibility, not used)
+    prevAimDirX: DIR_SCALE,
+    prevAimDirY: 0,
+    // Shoot cooldown
+    shootCooldown: 0,
+    // Health
+    health: 100,
+    maxHealth: 100,
 });
 
-export const SnakeSegment = defineComponent('SnakeSegment', {
+/**
+ * Bullet component for projectile entities.
+ * Tracks owner and lifetime.
+ */
+export const Bullet = modu.defineComponent('Bullet', {
+    // Owner's client ID (for friendly fire prevention)
     ownerId: 0,
-    spawnFrame: 0
+    // Direction (scaled by DIR_SCALE)
+    dirX: 0,
+    dirY: 0,
+    // Lifetime counter (decrements each frame)
+    lifetime: 120,
+    // Spawn frame for deterministic cleanup
+    spawnFrame: 0,
+});
+
+/**
+ * Barricade component for obstacle entities.
+ */
+export const Barricade = modu.defineComponent('Barricade', {
+    width: BARRICADE_WIDTH,
+    height: BARRICADE_HEIGHT,
 });
 
 // ============================================
 // Entity Definitions
 // ============================================
 
-export function defineEntities(game: Game): void {
-    game.defineEntity('snake-head')
-        .with(Transform2D)
-        .with(Sprite, { shape: SHAPE_CIRCLE, radius: BASE_HEAD_RADIUS, layer: 2 })
-        .with(Body2D, { shapeType: SHAPE_CIRCLE, radius: BASE_HEAD_RADIUS, bodyType: BODY_KINEMATIC, isSensor: true })
-        .with(Player)
-        .with(SnakeHead)
+export function defineEntities(game: modu.Game): void {
+    // Player entity - circle with physics
+    game.defineEntity('player')
+        .with(modu.Transform2D)
+        .with(modu.Sprite, { shape: modu.SHAPE_CIRCLE, radius: PLAYER_RADIUS, layer: 2 })
+        .with(modu.Body2D, {
+            shapeType: modu.SHAPE_CIRCLE,
+            radius: PLAYER_RADIUS,
+            bodyType: modu.BODY_KINEMATIC,
+        })
+        .with(modu.Player)
+        .with(Shooter)
         .register();
 
-    game.defineEntity('snake-segment')
-        .with(Transform2D)
-        .with(Sprite, { shape: SHAPE_CIRCLE, radius: BASE_SEGMENT_RADIUS, layer: 1 })
-        .with(Body2D, { shapeType: SHAPE_CIRCLE, radius: BASE_SEGMENT_RADIUS, bodyType: BODY_KINEMATIC, isSensor: true })
-        .with(SnakeSegment)
+    // Bullet entity - small fast-moving projectile
+    game.defineEntity('bullet')
+        .with(modu.Transform2D)
+        .with(modu.Sprite, { shape: modu.SHAPE_CIRCLE, radius: BULLET_RADIUS, layer: 1 })
+        .with(modu.Body2D, {
+            shapeType: modu.SHAPE_CIRCLE,
+            radius: BULLET_RADIUS,
+            bodyType: modu.BODY_KINEMATIC,
+            isSensor: true,  // Bullets detect collision but don't push
+        })
+        .with(Bullet)
         .register();
 
-    game.defineEntity('food')
-        .with(Transform2D)
-        .with(Sprite, { shape: SHAPE_CIRCLE, radius: 10, layer: 0 })
-        .with(Body2D, { shapeType: SHAPE_CIRCLE, radius: 10, bodyType: BODY_STATIC })
+    // Barricade entity - static rectangle obstacle
+    game.defineEntity('barricade')
+        .with(modu.Transform2D)
+        .with(modu.Sprite, {
+            shape: modu.SHAPE_RECT,
+            width: BARRICADE_WIDTH,
+            height: BARRICADE_HEIGHT,
+            layer: 0
+        })
+        .with(modu.Body2D, {
+            shapeType: modu.SHAPE_RECT,
+            width: BARRICADE_WIDTH,
+            height: BARRICADE_HEIGHT,
+            bodyType: modu.BODY_STATIC,
+        })
+        .with(Barricade)
         .register();
 
-    // Camera entity - client-only, excluded from snapshots entirely
+    // Camera entity - client-only, excluded from snapshots
     game.defineEntity('camera')
-        .with(Camera2D, { smoothing: 0.15 })
+        .with(modu.Camera2D, { smoothing: 0.15 })
         .syncNone()
         .register();
 }

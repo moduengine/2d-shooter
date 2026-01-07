@@ -1,62 +1,48 @@
 /**
- * Snake Game Systems
+ * 2D Top-Down Shooter - Game Systems
  *
  * All game systems, collision handlers, and helper functions.
  * Build auto-transforms: Math.sqrt() -> dSqrt(), Math.random() -> dRandom()
  */
 
-import {
-    Game,
-    Entity,
-    Transform2D,
-    Body2D,
-    Player,
-    Sprite,
-    Camera2D,
-    Physics2DSystem,
-} from 'modu-engine';
-
+import * as modu from 'modu-engine';
 import {
     WORLD_WIDTH,
     WORLD_HEIGHT,
-    SPEED,
-    BOOST_SPEED,
-    BOOST_COST_FRAMES,
-    MIN_BOOST_LENGTH,
-    TURN_SPEED,
-    BASE_HEAD_RADIUS,
-    BASE_SEGMENT_RADIUS,
-    INITIAL_LENGTH,
-    SEGMENT_SPAWN_INTERVAL,
-    SIZE_GROWTH_RATE,
-    MAX_SIZE_MULTIPLIER,
-    MAX_FOOD,
-    FOOD_SPAWN_CHANCE,
-    COLORS,
-    MIN_ZOOM,
-    MAX_ZOOM,
-    ZOOM_SPEED,
+    PLAYER_RADIUS,
+    PLAYER_SPEED,
+    PLAYER_DIAGONAL_SPEED,
+    BULLET_SPEED,
+    BULLET_LIFETIME,
+    SHOOT_COOLDOWN,
+    GUN_LENGTH,
+    DIR_SCALE,
+    PLAYER_COLORS,
+    BARRICADE_WIDTH,
+    BARRICADE_HEIGHT,
 } from './constants';
-
-import { SnakeHead, SnakeSegment } from './entities';
+import { Shooter, Bullet, Barricade } from './entities';
+import { SpawnPlayerOptions, SpawnBulletOptions, SpawnBarricadeOptions } from './types';
 
 // ============================================
 // Helper Functions
 // ============================================
 
 /**
- * Get local client's numeric ID
+ * Simple hash function for deterministic spawn positions
  */
-export function getLocalClientId(game: Game): number | null {
-    const clientId = game.localClientId;
-    if (!clientId || typeof clientId !== 'string') return null;
-    return game.internClientId(clientId);
+function hashString(str: string): number {
+    let hash = 0;
+    for (let i = 0; i < str.length; i++) {
+        hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+    }
+    return hash >>> 0;
 }
 
 /**
- * Get string form of a numeric client ID
+ * Get client ID string for deterministic sorting
  */
-export function getClientIdStr(game: Game, numericId: number): string {
+function getClientIdStr(game: modu.Game, numericId: number): string {
     return game.getClientIdString(numericId) || '';
 }
 
@@ -70,282 +56,355 @@ function compareStrings(a: string, b: string): number {
 }
 
 /**
- * Calculate size multiplier based on snake length
+ * Get all players grouped by client ID, sorted deterministically
  */
-export function getSizeMultiplier(length: number): number {
-    const growth = 1 + (length - INITIAL_LENGTH) * SIZE_GROWTH_RATE;
-    return Math.min(growth, MAX_SIZE_MULTIPLIER);
-}
+function getPlayersGrouped(game: modu.Game): Map<number, modu.Entity> {
+    const players = new Map<number, modu.Entity>();
+    const allPlayers = [...game.query('player')].sort((a, b) => a.eid - b.eid);
 
-/**
- * Calculate target zoom based on snake length
- */
-export function getTargetZoom(length: number): number {
-    const sizeMultiplier = getSizeMultiplier(length);
-    return Math.max(MIN_ZOOM, MAX_ZOOM / sizeMultiplier);
-}
-
-/**
- * Kill a snake and all its segments
- */
-export function killSnake(game: Game, clientId: number): void {
-    const head = game.world.getEntityByClientId(clientId);
-    if (!head || head.destroyed) return;
-
-    // Sort segments before destroying for deterministic order
-    const segments = [...game.query('snake-segment')].sort((a, b) => a.eid - b.eid);
-    for (const seg of segments) {
-        if (seg.get(SnakeSegment).ownerId === clientId) {
-            seg.destroy();
-        }
+    for (const player of allPlayers) {
+        if (player.destroyed) continue;
+        const clientId = player.get(modu.Player).clientId;
+        if (clientId === undefined || clientId === null) continue;
+        players.set(clientId, player);
     }
-    head.destroy();
+
+    return players;
 }
 
 /**
- * Spawn a new snake for a client
+ * Get sorted player entries for deterministic iteration
  */
-export function spawnSnake(game: Game, clientId: string): void {
-    const color = game.internString('color', COLORS[(Math.random() * COLORS.length) | 0]);
-    const startX = 200 + (Math.random() * (WORLD_WIDTH - 400)) | 0;
-    const startY = 200 + (Math.random() * (WORLD_HEIGHT - 400)) | 0;
+function getSortedPlayers(game: modu.Game, players: Map<number, modu.Entity>): [number, modu.Entity][] {
+    return [...players.entries()].sort((a, b) =>
+        compareStrings(getClientIdStr(game, a[0]), getClientIdStr(game, b[0]))
+    );
+}
 
-    game.spawn('snake-head', {
-        x: startX, y: startY, clientId, color,
-        length: INITIAL_LENGTH,
-        lastSpawnFrame: game.frame
+// ============================================
+// Spawn Functions
+// ============================================
+
+/**
+ * Spawn a new player
+ */
+export function spawnPlayer(game: modu.Game, options: SpawnPlayerOptions): modu.Entity {
+    const hash = hashString(options.clientId);
+    const colorStr = options.color || PLAYER_COLORS[hash % PLAYER_COLORS.length];
+    const color = game.internString('color', colorStr);
+
+    // Derive spawn position from hash (avoid spawning in center/corners)
+    const spawnX = options.x ?? (200 + ((hash >>> 0) % (WORLD_WIDTH - 400)));
+    const spawnY = options.y ?? (200 + ((hash >>> 16 ^ hash) % (WORLD_HEIGHT - 400)));
+
+    return game.spawn('player', {
+        x: spawnX,
+        y: spawnY,
+        clientId: options.clientId,
+        color,
     });
 }
 
 /**
- * Spawn food at a random or specified location
+ * Spawn a bullet
  */
-export function spawnFood(game: Game, x?: number, y?: number, color?: number): void {
-    const foodColor = color ?? game.internString('color', COLORS[(Math.random() * COLORS.length) | 0]);
-    const foodX = x ?? (50 + (Math.random() * (WORLD_WIDTH - 100)) | 0);
-    const foodY = y ?? (50 + (Math.random() * (WORLD_HEIGHT - 100)) | 0);
-
-    game.spawn('food', {
-        x: foodX,
-        y: foodY,
-        color: foodColor
+export function spawnBullet(game: modu.Game, options: SpawnBulletOptions): modu.Entity {
+    const bullet = game.spawn('bullet', {
+        x: options.x,
+        y: options.y,
+        color: options.color,
     });
+
+    const bulletData = bullet.get(Bullet);
+    bulletData.ownerId = options.ownerId;
+    bulletData.dirX = options.dirX;
+    bulletData.dirY = options.dirY;
+    bulletData.lifetime = BULLET_LIFETIME;
+    bulletData.spawnFrame = game.frame;
+
+    return bullet;
+}
+
+/**
+ * Spawn a barricade
+ */
+export function spawnBarricade(game: modu.Game, options: SpawnBarricadeOptions): modu.Entity {
+    const width = options.width || BARRICADE_WIDTH;
+    const height = options.height || BARRICADE_HEIGHT;
+
+    const barricade = game.spawn('barricade', {
+        x: options.x,
+        y: options.y,
+    });
+
+    const barricadeData = barricade.get(Barricade);
+    barricadeData.width = width;
+    barricadeData.height = height;
+
+    // Update sprite and body dimensions
+    const sprite = barricade.get(modu.Sprite);
+    const body = barricade.get(modu.Body2D);
+    sprite.width = width;
+    sprite.height = height;
+    body.width = width;
+    body.height = height;
+
+    return barricade;
+}
+
+/**
+ * Kill a player (respawn them)
+ */
+export function killPlayer(game: modu.Game, clientId: number): void {
+    const player = game.world.getEntityByClientId(clientId);
+    if (!player || player.destroyed) return;
+
+    // Destroy the player entity
+    player.destroy();
+
+    // Respawn after a short delay (handled by game connection logic)
+    // For now, we just destroy - respawn is handled by the game
+}
+
+// ============================================
+// Systems Setup
+// ============================================
+
+export function setupSystems(game: modu.Game): void {
+    // Player movement and aiming system
+    game.addSystem(() => {
+        const players = getPlayersGrouped(game);
+        const sortedPlayers = getSortedPlayers(game, players);
+
+        for (const [clientId, player] of sortedPlayers) {
+            if (player.destroyed) continue;
+
+            const playerInput = game.world.getInput(clientId);
+            const transform = player.get(modu.Transform2D);
+            const shooter = player.get(Shooter);
+
+            // IMPORTANT: Only process input-dependent state when we have valid input.
+            // When a player joins, there may be no input yet - we must NOT modify
+            // aim direction in that case to avoid client/server divergence.
+            const hasInput = playerInput !== undefined && playerInput !== null;
+
+            // Handle WASD movement - input values are integers (-1, 0, 1)
+            // Default to zero movement. Only read from input if we have valid input.
+            let moveX = 0;
+            let moveY = 0;
+
+            if (hasInput) {
+                // Read movement input - handle multiple possible formats:
+                // 1. playerInput.move = {x, y} - direct vector object
+                // 2. playerInput.move = [x, y] - array format from server
+                // 3. playerInput.move might not exist if no input sent
+                const move = playerInput.move;
+                if (move) {
+                    if (Array.isArray(move)) {
+                        // Array format: [x, y]
+                        moveX = (move[0] || 0) | 0;
+                        moveY = (move[1] || 0) | 0;
+                    } else if (typeof move === 'object') {
+                        // Object format: {x, y}
+                        moveX = (move.x || 0) | 0;
+                        moveY = (move.y || 0) | 0;
+                    }
+                }
+            }
+
+            // Apply velocity using pre-calculated speeds (no floating-point normalization)
+            // Diagonal movement uses PLAYER_DIAGONAL_SPEED (~707/1000 of full speed)
+            // Cardinal movement uses full PLAYER_SPEED
+            if (moveX !== 0 && moveY !== 0) {
+                // Diagonal movement - use pre-calculated diagonal speed
+                player.setVelocity(moveX * PLAYER_DIAGONAL_SPEED, moveY * PLAYER_DIAGONAL_SPEED);
+            } else {
+                // Cardinal direction or stationary
+                player.setVelocity(moveX * PLAYER_SPEED, moveY * PLAYER_SPEED);
+            }
+
+            // Always store previous aim direction UNCONDITIONALLY for determinism
+            // This must happen every frame regardless of input state
+            shooter.prevAimDirX = shooter.aimDirX;
+            shooter.prevAimDirY = shooter.aimDirY;
+
+            // Handle aiming - input contains pre-calculated normalized direction
+            if (hasInput) {
+                const aim = playerInput.aim;
+                let aimDirX: number | undefined;
+                let aimDirY: number | undefined;
+
+                if (aim) {
+                    if (Array.isArray(aim)) {
+                        aimDirX = aim[0];
+                        aimDirY = aim[1];
+                    } else if (typeof aim === 'object') {
+                        aimDirX = aim.x;
+                        aimDirY = aim.y;
+                    }
+                }
+
+                // Update aim if valid
+                if (typeof aimDirX === 'number' && typeof aimDirY === 'number' &&
+                    isFinite(aimDirX) && isFinite(aimDirY) &&
+                    (aimDirX !== 0 || aimDirY !== 0)) {
+                    shooter.aimDirX = aimDirX | 0;
+                    shooter.aimDirY = aimDirY | 0;
+                }
+            }
+
+            // Clamp to world bounds
+            const r = PLAYER_RADIUS;
+            transform.x = Math.max(r, Math.min(WORLD_WIDTH - r, transform.x));
+            transform.y = Math.max(r, Math.min(WORLD_HEIGHT - r, transform.y));
+
+            // Decrement shoot cooldown
+            if (shooter.shootCooldown > 0) {
+                shooter.shootCooldown--;
+            }
+        }
+    }, { phase: 'update' });
+
+    // Shooting system
+    game.addSystem(() => {
+        const players = getPlayersGrouped(game);
+        const sortedPlayers = getSortedPlayers(game, players);
+
+        for (const [clientId, player] of sortedPlayers) {
+            if (player.destroyed) continue;
+
+            const playerInput = game.world.getInput(clientId);
+            const shooter = player.get(Shooter);
+
+            // Check if shooting
+            const isShooting = playerInput?.shoot === true ||
+                (playerInput?.shoot as any)?.pressed ||
+                playerInput?.shoot > 0;
+
+            if (isShooting && shooter.shootCooldown <= 0) {
+                const transform = player.get(modu.Transform2D);
+                const sprite = player.get(modu.Sprite);
+
+                // Calculate bullet spawn position (at gun tip)
+                const dirX = shooter.aimDirX / DIR_SCALE;
+                const dirY = shooter.aimDirY / DIR_SCALE;
+                const bulletX = transform.x + dirX * GUN_LENGTH;
+                const bulletY = transform.y + dirY * GUN_LENGTH;
+
+                // Spawn bullet
+                spawnBullet(game, {
+                    x: bulletX,
+                    y: bulletY,
+                    dirX: shooter.aimDirX,
+                    dirY: shooter.aimDirY,
+                    ownerId: clientId,
+                    color: sprite.color,
+                });
+
+                // Reset cooldown
+                shooter.shootCooldown = SHOOT_COOLDOWN;
+            }
+        }
+    }, { phase: 'update' });
+
+    // Bullet movement and lifetime system
+    game.addSystem(() => {
+        const bullets = [...game.query('bullet')].sort((a, b) => a.eid - b.eid);
+
+        for (const bullet of bullets) {
+            if (bullet.destroyed) continue;
+
+            const bulletData = bullet.get(Bullet);
+            const transform = bullet.get(modu.Transform2D);
+
+            // Move bullet
+            const vx = (bulletData.dirX / DIR_SCALE) * BULLET_SPEED;
+            const vy = (bulletData.dirY / DIR_SCALE) * BULLET_SPEED;
+            bullet.setVelocity(vx, vy);
+
+            // Decrement lifetime
+            bulletData.lifetime--;
+
+            // Destroy if lifetime expired or out of bounds
+            if (bulletData.lifetime <= 0 ||
+                transform.x < 0 || transform.x > WORLD_WIDTH ||
+                transform.y < 0 || transform.y > WORLD_HEIGHT) {
+                bullet.destroy();
+            }
+        }
+    }, { phase: 'update' });
 }
 
 // ============================================
 // Collision Handlers
 // ============================================
 
-export function setupCollisions(game: Game, physics: Physics2DSystem): void {
-    // Head hits segment (die if not own)
-    physics.onCollision('snake-head', 'snake-segment', (head, segment) => {
-        if (head.destroyed || segment.destroyed) return;
-        const headClientId = head.get(Player).clientId;
-        const segOwnerId = segment.get(SnakeSegment).ownerId;
-        if (segOwnerId === headClientId) return;
-        killSnake(game, headClientId);
+export function setupCollisions(game: modu.Game, physics: modu.Physics2DSystem): void {
+    // Bullet hits player (not owner)
+    physics.onCollision('bullet', 'player', (bullet, player) => {
+        if (bullet.destroyed || player.destroyed) return;
+
+        const bulletData = bullet.get(Bullet);
+        const playerData = player.get(modu.Player);
+
+        // Skip friendly fire
+        if (bulletData.ownerId === playerData.clientId) return;
+
+        // Damage player
+        const shooter = player.get(Shooter);
+        shooter.health -= 25;
+
+        // Destroy bullet
+        bullet.destroy();
+
+        // Kill player if health depleted
+        if (shooter.health <= 0) {
+            killPlayer(game, playerData.clientId);
+        }
     });
 
-    // Head eats food
-    physics.onCollision('snake-head', 'food', (head, food) => {
-        if (food.destroyed) return;
-        head.get(SnakeHead).length++;
-        food.destroy();
+    // Bullet hits barricade
+    physics.onCollision('bullet', 'barricade', (bullet, barricade) => {
+        if (bullet.destroyed) return;
+        bullet.destroy();
     });
+
+    // Player pushes against barricade (handled by physics as solid collision)
+    // No additional logic needed - Body2D with BODY_STATIC handles it
 }
 
 // ============================================
-// Systems
+// Map Generation
 // ============================================
-
-export function setupSystems(game: Game): void {
-    // Movement system - MUST process players in deterministic order
-    game.addSystem(() => {
-        // Group heads by client ID, then sort by client ID string for deterministic order
-        const playerHeads = new Map<number, Entity>();
-        const allHeads = [...game.query('snake-head')].sort((a, b) => a.eid - b.eid);
-
-        for (const head of allHeads) {
-            if (head.destroyed) continue;
-            const clientId = head.get(Player).clientId;
-            if (clientId === undefined || clientId === null) continue;
-            playerHeads.set(clientId, head);
-        }
-
-        // Sort by client ID string for deterministic processing order
-        const sortedPlayers = [...playerHeads.entries()].sort((a, b) =>
-            compareStrings(getClientIdStr(game, a[0]), getClientIdStr(game, b[0]))
-        );
-
-        for (const [clientId, head] of sortedPlayers) {
-            if (head.destroyed) continue;
-
-            const playerInput = game.world.getInput(clientId);
-            const sh = head.get(SnakeHead);
-            const t = head.get(Transform2D);
-
-            sh.prevDirX = sh.dirX;
-            sh.prevDirY = sh.dirY;
-
-            if (playerInput?.target) {
-                // Direction calculation - Math.sqrt auto-transforms to dSqrt
-                const dx = playerInput.target.x - t.x;
-                const dy = playerInput.target.y - t.y;
-                const distSq = dx * dx + dy * dy;
-
-                if (distSq > 1) {
-                    const dist = Math.sqrt(distSq);
-                    const desiredX = dx / dist;
-                    const desiredY = dy / dist;
-
-                    let newDirX = sh.dirX + (desiredX - sh.dirX) * TURN_SPEED;
-                    let newDirY = sh.dirY + (desiredY - sh.dirY) * TURN_SPEED;
-
-                    const newLenSq = newDirX * newDirX + newDirY * newDirY;
-                    const newLen = Math.sqrt(newLenSq);
-                    if (newLen > 0.001) {
-                        sh.dirX = newDirX / newLen;
-                        sh.dirY = newDirY / newLen;
-                    }
-                }
-            }
-
-            // Boost
-            const boostPressed = playerInput?.boost === true || (playerInput?.boost as any)?.pressed || playerInput?.boost > 0;
-            const isBoosting = boostPressed && sh.length > MIN_BOOST_LENGTH;
-            const currentSpeed = isBoosting ? BOOST_SPEED : SPEED;
-            sh.boosting = isBoosting ? 1 : 0;
-
-            if (isBoosting) {
-                sh.boostFrames++;
-                if (sh.boostFrames >= BOOST_COST_FRAMES) {
-                    sh.length--;
-                    sh.boostFrames = 0;
-                    game.spawn('food', {
-                        x: (t.x - sh.dirX * 30) | 0,
-                        y: (t.y - sh.dirY * 30) | 0,
-                        color: head.get(Sprite).color
-                    });
-                }
-            } else {
-                sh.boostFrames = 0;
-            }
-
-            // Use velocity-based movement (physics handles determinism)
-            const vx = sh.dirX * currentSpeed * 60;
-            const vy = sh.dirY * currentSpeed * 60;
-            head.setVelocity(vx, vy);
-
-            // Boundary check
-            const radius = head.get(Sprite).radius;
-            if (t.x - radius < 0 || t.x + radius > WORLD_WIDTH ||
-                t.y - radius < 0 || t.y + radius > WORLD_HEIGHT) {
-                killSnake(game, clientId);
-                continue; // Skip segment spawning for dead snake
-            }
-
-            // Segment spawning
-            const frameDiff = game.frame - sh.lastSpawnFrame;
-            if (frameDiff >= SEGMENT_SPAWN_INTERVAL) {
-                const color = head.get(Sprite).color;
-                game.spawn('snake-segment', {
-                    x: t.x, y: t.y,
-                    color: color,
-                    ownerId: clientId,
-                    spawnFrame: game.frame
-                });
-                sh.lastSpawnFrame = game.frame;
-            }
-        }
-    }, { phase: 'update' });
-
-    // Tail cleanup - process in deterministic order
-    game.addSystem(() => {
-        const headMaxAge = new Map<number, number>();
-
-        // Sort heads before building the map
-        const allHeads = [...game.query('snake-head')].sort((a, b) => a.eid - b.eid);
-        for (const head of allHeads) {
-            if (head.destroyed) continue;
-            const clientId = head.get(Player).clientId;
-            const maxLength = head.get(SnakeHead).length;
-            headMaxAge.set(clientId, game.frame - (maxLength * SEGMENT_SPAWN_INTERVAL));
-        }
-
-        // Sort segments before destroying
-        const allSegments = [...game.query('snake-segment')].sort((a, b) => a.eid - b.eid);
-        for (const seg of allSegments) {
-            if (seg.destroyed) continue;
-            const segData = seg.get(SnakeSegment);
-            const oldestAllowed = headMaxAge.get(segData.ownerId);
-            if (oldestAllowed !== undefined && segData.spawnFrame < oldestAllowed) {
-                seg.destroy();
-            }
-        }
-    }, { phase: 'update' });
-
-    // Food spawning
-    game.addSystem(() => {
-        if (game.getEntitiesByType('food').length < MAX_FOOD && Math.random() < FOOD_SPAWN_CHANCE) {
-            spawnFood(game);
-        }
-    }, { phase: 'update' });
-
-    // Size update - process in deterministic order
-    game.addSystem(() => {
-        const ownerLengths = new Map<number, number>();
-
-        // Sort heads before processing
-        const allHeads = [...game.query('snake-head')].sort((a, b) => a.eid - b.eid);
-        for (const head of allHeads) {
-            if (head.destroyed) continue;
-            const clientId = head.get(Player).clientId;
-            const length = head.get(SnakeHead).length;
-            const sizeMult = getSizeMultiplier(length);
-            ownerLengths.set(clientId, sizeMult);
-
-            const headRadius = BASE_HEAD_RADIUS * sizeMult;
-            head.get(Sprite).radius = headRadius;
-            head.get(Body2D).radius = headRadius;
-        }
-
-        // Sort segments before processing
-        const allSegments = [...game.query('snake-segment')].sort((a, b) => a.eid - b.eid);
-        for (const seg of allSegments) {
-            if (seg.destroyed) continue;
-            const ownerId = seg.get(SnakeSegment).ownerId;
-            const sizeMult = ownerLengths.get(ownerId) || 1;
-            const segRadius = BASE_SEGMENT_RADIUS * sizeMult;
-            seg.get(Sprite).radius = segRadius;
-            seg.get(Body2D).radius = segRadius;
-        }
-    }, { phase: 'update' });
-}
 
 /**
- * Update camera to follow local player
- * Called from render function (client-side only)
+ * Generate barricades for the map
  */
-export function updateCamera(
-    game: Game,
-    cameraEntity: Entity,
-    getLocalClientId: () => number | null
-): void {
-    const localId = getLocalClientId();
-    if (localId === null) return;
+export function generateMap(game: modu.Game): void {
+    // Create some barricades around the map
 
-    const head = game.world.getEntityByClientId(localId);
-    if (!head || head.destroyed) return;
+    // Center cross pattern
+    spawnBarricade(game, { x: WORLD_WIDTH / 2 - 150, y: WORLD_HEIGHT / 2, width: 200, height: 30 });
+    spawnBarricade(game, { x: WORLD_WIDTH / 2 + 150, y: WORLD_HEIGHT / 2, width: 200, height: 30 });
+    spawnBarricade(game, { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2 - 150, width: 30, height: 200 });
+    spawnBarricade(game, { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2 + 150, width: 30, height: 200 });
 
-    const t = head.get(Transform2D);
-    const length = head.get(SnakeHead).length;
-    const camera = cameraEntity.get(Camera2D);
+    // Corner cover
+    spawnBarricade(game, { x: 200, y: 200, width: 150, height: 30 });
+    spawnBarricade(game, { x: 200, y: 230, width: 30, height: 100 });
 
-    // Update zoom based on snake size
-    const targetZoom = getTargetZoom(length);
-    camera.zoom += (targetZoom - camera.zoom) * ZOOM_SPEED;
+    spawnBarricade(game, { x: WORLD_WIDTH - 200, y: 200, width: 150, height: 30 });
+    spawnBarricade(game, { x: WORLD_WIDTH - 200, y: 230, width: 30, height: 100 });
 
-    // Smooth camera follow
-    camera.x += (t.x - camera.x) * camera.smoothing;
-    camera.y += (t.y - camera.y) * camera.smoothing;
+    spawnBarricade(game, { x: 200, y: WORLD_HEIGHT - 200, width: 150, height: 30 });
+    spawnBarricade(game, { x: 200, y: WORLD_HEIGHT - 260, width: 30, height: 100 });
+
+    spawnBarricade(game, { x: WORLD_WIDTH - 200, y: WORLD_HEIGHT - 200, width: 150, height: 30 });
+    spawnBarricade(game, { x: WORLD_WIDTH - 200, y: WORLD_HEIGHT - 260, width: 30, height: 100 });
+
+    // Mid-lane cover
+    spawnBarricade(game, { x: WORLD_WIDTH / 4, y: WORLD_HEIGHT / 2, width: 100, height: 30 });
+    spawnBarricade(game, { x: WORLD_WIDTH * 3 / 4, y: WORLD_HEIGHT / 2, width: 100, height: 30 });
+    spawnBarricade(game, { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 4, width: 30, height: 100 });
+    spawnBarricade(game, { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT * 3 / 4, width: 30, height: 100 });
 }

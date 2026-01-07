@@ -1,266 +1,294 @@
 /**
- * Snake Game Rendering
+ * 2D Top-Down Shooter - Rendering
  *
- * Factory pattern for creating the renderer function.
- * Handles main view, minimap, and stats display.
+ * Custom renderer for the shooter game.
+ * Handles player circles with guns, bullets, barricades, and health bars.
  */
 
-import {
-    Game,
-    Entity,
-    Simple2DRenderer,
-    Transform2D,
-    Sprite,
-    Player,
-    Camera2D,
-} from 'modu-engine';
-
+import * as modu from 'modu-engine';
 import {
     WORLD_WIDTH,
     WORLD_HEIGHT,
+    PLAYER_RADIUS,
+    GUN_LENGTH,
+    GUN_WIDTH,
+    DIR_SCALE,
 } from './constants';
+import { Shooter, Bullet, Barricade } from './entities';
 
-import { SnakeHead } from './entities';
-import { getSizeMultiplier, updateCamera } from './systems';
-import type { RankEntry } from './types';
+// ============================================
+// Color Utilities
+// ============================================
+
+function darkenColor(hex: string, amount: number): string {
+    const num = parseInt(hex.slice(1), 16);
+    const r = Math.max(0, (num >> 16) - amount);
+    const g = Math.max(0, ((num >> 8) & 0xFF) - amount);
+    const b = Math.max(0, (num & 0xFF) - amount);
+    return `rgb(${r},${g},${b})`;
+}
+
+function lightenColor(hex: string, amount: number): string {
+    const num = parseInt(hex.slice(1), 16);
+    const r = Math.min(255, (num >> 16) + amount);
+    const g = Math.min(255, ((num >> 8) & 0xFF) + amount);
+    const b = Math.min(255, (num & 0xFF) + amount);
+    return `rgb(${r},${g},${b})`;
+}
+
+// ============================================
+// Camera Update
+// ============================================
+
+export function updateCamera(
+    game: modu.Game,
+    cameraEntity: modu.Entity,
+    getLocalClientId: () => number | null,
+    alpha: number
+): void {
+    const localId = getLocalClientId();
+    if (localId === null) return;
+
+    const player = game.world.getEntityByClientId(localId);
+    if (!player || player.destroyed) return;
+
+    const camera = cameraEntity.get(modu.Camera2D);
+
+    // Interpolate player position
+    player.interpolate(alpha);
+    const x = player.render?.interpX ?? player.get(modu.Transform2D).x;
+    const y = player.render?.interpY ?? player.get(modu.Transform2D).y;
+
+    // Smooth camera follow
+    camera.x += (x - camera.x) * camera.smoothing;
+    camera.y += (y - camera.y) * camera.smoothing;
+}
 
 // ============================================
 // Renderer Factory
 // ============================================
 
-/**
- * Creates a render function for the snake game.
- * Returns a function that can be assigned to renderer.render
- */
 export function createRenderer(
-    game: Game,
-    renderer: Simple2DRenderer,
-    getCameraEntity: () => Entity,
+    game: modu.Game,
+    renderer: modu.Simple2DRenderer,
+    getCameraEntity: () => modu.Entity,
     canvas: HTMLCanvasElement,
-    minimapCanvas: HTMLCanvasElement,
-    statsLength: HTMLElement,
-    statsRank: HTMLElement,
-    getLocalClientIdFn: () => number | null
+    healthDisplay: HTMLElement,
+    getLocalClientId: () => number | null
 ): () => void {
-    const canvasCtx = renderer.context;
-    const minimapCtx = minimapCanvas.getContext('2d')!;
-    const width = canvas.width;
-    const height = canvas.height;
+    const ctx = renderer.context;
+    const WIDTH = canvas.width;
+    const HEIGHT = canvas.height;
 
-    function renderWithCamera(): void {
+    return function renderWithCamera(): void {
         const cameraEntity = getCameraEntity();
         const alpha = game.getRenderAlpha();
-        const camera = cameraEntity.get(Camera2D);
+        const camera = cameraEntity.get(modu.Camera2D);
 
         // Update camera to follow local player
-        updateCamera(game, cameraEntity, getLocalClientIdFn);
+        updateCamera(game, cameraEntity, getLocalClientId, alpha);
 
-        canvasCtx.fillStyle = '#111';
-        canvasCtx.fillRect(0, 0, width, height);
-
-        // Use camera position directly
         const camX = camera.x;
         const camY = camera.y;
 
-        canvasCtx.save();
-        canvasCtx.translate(width / 2, height / 2);
-        canvasCtx.scale(camera.zoom, camera.zoom);
-        canvasCtx.translate(-camX, -camY);
+        // Clear canvas with grey-green background
+        ctx.fillStyle = '#3a4a3a';
+        ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-        // World bounds
-        canvasCtx.strokeStyle = '#333';
-        canvasCtx.lineWidth = 4 / camera.zoom;
-        canvasCtx.strokeRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+        ctx.save();
+        ctx.translate(WIDTH / 2, HEIGHT / 2);
+        ctx.scale(camera.zoom, camera.zoom);
+        ctx.translate(-camX, -camY);
 
-        // Grid
-        canvasCtx.strokeStyle = '#1a1a1a';
-        canvasCtx.lineWidth = 1 / camera.zoom;
-        const gridSize = 200;
-        for (let x = 0; x <= WORLD_WIDTH; x += gridSize) {
-            canvasCtx.beginPath();
-            canvasCtx.moveTo(x, 0);
-            canvasCtx.lineTo(x, WORLD_HEIGHT);
-            canvasCtx.stroke();
+        // Draw grid
+        ctx.strokeStyle = '#252540';
+        ctx.lineWidth = 1 / camera.zoom;
+        const gridSize = 100;
+        const startX = Math.floor((camX - WIDTH / 2 / camera.zoom) / gridSize) * gridSize;
+        const startY = Math.floor((camY - HEIGHT / 2 / camera.zoom) / gridSize) * gridSize;
+        const endX = camX + WIDTH / 2 / camera.zoom;
+        const endY = camY + HEIGHT / 2 / camera.zoom;
+
+        for (let x = startX; x <= endX; x += gridSize) {
+            if (x >= 0 && x <= WORLD_WIDTH) {
+                ctx.beginPath();
+                ctx.moveTo(x, Math.max(0, startY));
+                ctx.lineTo(x, Math.min(WORLD_HEIGHT, endY));
+                ctx.stroke();
+            }
         }
-        for (let y = 0; y <= WORLD_HEIGHT; y += gridSize) {
-            canvasCtx.beginPath();
-            canvasCtx.moveTo(0, y);
-            canvasCtx.lineTo(WORLD_WIDTH, y);
-            canvasCtx.stroke();
-        }
-
-        // Food (render order doesn't matter for visuals)
-        for (const food of game.query('food')) {
-            if (food.destroyed) continue;
-            food.interpolate(alpha);
-            const x = food.render?.interpX ?? food.get(Transform2D).x;
-            const y = food.render?.interpY ?? food.get(Transform2D).y;
-            const sprite = food.get(Sprite);
-            canvasCtx.fillStyle = game.getString('color', sprite.color) || '#fff';
-            canvasCtx.beginPath();
-            canvasCtx.arc(x, y, sprite.radius, 0, Math.PI * 2);
-            canvasCtx.fill();
+        for (let y = startY; y <= endY; y += gridSize) {
+            if (y >= 0 && y <= WORLD_HEIGHT) {
+                ctx.beginPath();
+                ctx.moveTo(Math.max(0, startX), y);
+                ctx.lineTo(Math.min(WORLD_WIDTH, endX), y);
+                ctx.stroke();
+            }
         }
 
-        // Segments
-        for (const seg of game.query('snake-segment')) {
-            if (seg.destroyed) continue;
-            seg.interpolate(alpha);
-            const x = seg.render?.interpX ?? seg.get(Transform2D).x;
-            const y = seg.render?.interpY ?? seg.get(Transform2D).y;
-            const sprite = seg.get(Sprite);
-            canvasCtx.fillStyle = game.getString('color', sprite.color) || '#fff';
-            canvasCtx.beginPath();
-            canvasCtx.arc(x, y, sprite.radius, 0, Math.PI * 2);
-            canvasCtx.fill();
+        // Draw world boundary
+        ctx.strokeStyle = '#ff4444';
+        ctx.lineWidth = 4 / camera.zoom;
+        ctx.strokeRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+
+        // Draw barricades
+        for (const barricade of game.query('barricade')) {
+            if (barricade.destroyed) continue;
+            barricade.interpolate(alpha);
+
+            const bData = barricade.get(Barricade);
+            const x = barricade.render?.interpX ?? barricade.get(modu.Transform2D).x;
+            const y = barricade.render?.interpY ?? barricade.get(modu.Transform2D).y;
+            const w = bData.width;
+            const h = bData.height;
+
+            // Barricade body (centered on position)
+            ctx.fillStyle = '#4a4a6a';
+            ctx.fillRect(x - w / 2, y - h / 2, w, h);
+
+            // Border
+            ctx.strokeStyle = '#6a6a8a';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x - w / 2, y - h / 2, w, h);
         }
 
-        // Heads
-        for (const head of game.query('snake-head')) {
-            if (head.destroyed) continue;
-            head.interpolate(alpha);
-            const x = head.render?.interpX ?? head.get(Transform2D).x;
-            const y = head.render?.interpY ?? head.get(Transform2D).y;
-            const sprite = head.get(Sprite);
-            const sh = head.get(SnakeHead);
-            const sizeMult = getSizeMultiplier(sh.length);
+        // Draw bullets
+        for (const bullet of game.query('bullet')) {
+            if (bullet.destroyed) continue;
+            bullet.interpolate(alpha);
+
+            const bData = bullet.get(Bullet);
+            const sprite = bullet.get(modu.Sprite);
+            const x = bullet.render?.interpX ?? bullet.get(modu.Transform2D).x;
+            const y = bullet.render?.interpY ?? bullet.get(modu.Transform2D).y;
+
             const colorStr = game.getString('color', sprite.color) || '#fff';
 
-            // Glow when boosting
-            if (sh.boosting) {
-                canvasCtx.save();
-                canvasCtx.shadowColor = colorStr;
-                canvasCtx.shadowBlur = 30;
-                canvasCtx.fillStyle = colorStr;
-                canvasCtx.globalAlpha = 0.4;
-                canvasCtx.beginPath();
-                canvasCtx.arc(x, y, sprite.radius * 2.5, 0, Math.PI * 2);
-                canvasCtx.fill();
-                canvasCtx.globalAlpha = 0.6;
-                canvasCtx.beginPath();
-                canvasCtx.arc(x, y, sprite.radius * 1.8, 0, Math.PI * 2);
-                canvasCtx.fill();
-                canvasCtx.restore();
-            }
+            // Bullet trail effect
+            const trailLen = 15;
+            const dirX = bData.dirX / DIR_SCALE;
+            const dirY = bData.dirY / DIR_SCALE;
 
-            canvasCtx.fillStyle = colorStr;
-            canvasCtx.beginPath();
-            canvasCtx.arc(x, y, sprite.radius, 0, Math.PI * 2);
-            canvasCtx.fill();
+            ctx.strokeStyle = colorStr;
+            ctx.lineWidth = sprite.radius * 1.5;
+            ctx.lineCap = 'round';
+            ctx.globalAlpha = 0.3;
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x - dirX * trailLen, y - dirY * trailLen);
+            ctx.stroke();
+            ctx.globalAlpha = 1;
 
-            // Eyes
-            const dirX = sh.prevDirX + (sh.dirX - sh.prevDirX) * alpha;
-            const dirY = sh.prevDirY + (sh.dirY - sh.prevDirY) * alpha;
-            const eyeOffset = 6 * sizeMult;
-            const eyeRadius = 5 * sizeMult;
-            const pupilRadius = 2 * sizeMult;
-            const perpX = -dirY, perpY = dirX;
+            // Bullet core
+            ctx.fillStyle = colorStr;
+            ctx.beginPath();
+            ctx.arc(x, y, sprite.radius, 0, Math.PI * 2);
+            ctx.fill();
 
-            for (const side of [-1, 1]) {
-                const ex = x + dirX * eyeOffset + perpX * eyeOffset * side;
-                const ey = y + dirY * eyeOffset + perpY * eyeOffset * side;
-                canvasCtx.fillStyle = '#fff';
-                canvasCtx.beginPath();
-                canvasCtx.arc(ex, ey, eyeRadius, 0, Math.PI * 2);
-                canvasCtx.fill();
-                canvasCtx.fillStyle = '#000';
-                canvasCtx.beginPath();
-                canvasCtx.arc(ex + dirX * pupilRadius, ey + dirY * pupilRadius, pupilRadius, 0, Math.PI * 2);
-                canvasCtx.fill();
-            }
+            // Bullet glow
+            ctx.fillStyle = '#fff';
+            ctx.globalAlpha = 0.5;
+            ctx.beginPath();
+            ctx.arc(x, y, sprite.radius * 0.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 1;
         }
 
-        canvasCtx.restore();
-        drawMinimap(camera);
-        updateStats();
-    }
+        // Draw players
+        const localId = getLocalClientId();
+        for (const player of game.query('player')) {
+            if (player.destroyed) continue;
+            player.interpolate(alpha);
 
-    function updateStats(): void {
-        const localId = getLocalClientIdFn();
-        if (localId === null) return;
-
-        const localHead = game.world.getEntityByClientId(localId);
-        if (!localHead || localHead.destroyed) {
-            statsLength.textContent = '0';
-            statsRank.textContent = '- of -';
-            return;
-        }
-
-        const myLength = localHead.get(SnakeHead).length;
-        statsLength.textContent = String(myLength);
-
-        const snakes: RankEntry[] = [];
-        for (const head of game.query('snake-head')) {
-            if (head.destroyed) continue;
-            snakes.push({
-                clientId: head.get(Player).clientId,
-                length: head.get(SnakeHead).length
-            });
-        }
-        snakes.sort((a, b) => b.length - a.length);
-
-        const rank = snakes.findIndex(s => s.clientId === localId) + 1;
-        statsRank.textContent = `${rank} of ${snakes.length}`;
-    }
-
-    function drawMinimap(camera: { x: number; y: number; zoom: number }): void {
-        const camX = camera.x;
-        const camY = camera.y;
-        const mmW = minimapCanvas.width;
-        const mmH = minimapCanvas.height;
-        const scaleX = mmW / WORLD_WIDTH;
-        const scaleY = mmH / WORLD_HEIGHT;
-
-        minimapCtx.fillStyle = 'rgba(0, 0, 0, 0.8)';
-        minimapCtx.fillRect(0, 0, mmW, mmH);
-
-        minimapCtx.strokeStyle = '#444';
-        minimapCtx.lineWidth = 1;
-        minimapCtx.strokeRect(0, 0, mmW, mmH);
-
-        minimapCtx.fillStyle = '#555';
-        for (const food of game.query('food')) {
-            if (food.destroyed) continue;
-            const t = food.get(Transform2D);
-            const mx = t.x * scaleX;
-            const my = t.y * scaleY;
-            minimapCtx.fillRect(mx - 1, my - 1, 2, 2);
-        }
-
-        const localId = getLocalClientIdFn();
-        for (const head of game.query('snake-head')) {
-            if (head.destroyed) continue;
-            const t = head.get(Transform2D);
-            const sprite = head.get(Sprite);
-            const color = game.getString('color', sprite.color) || '#fff';
-            const clientId = head.get(Player).clientId;
+            const shooter = player.get(Shooter);
+            const sprite = player.get(modu.Sprite);
+            const x = player.render?.interpX ?? player.get(modu.Transform2D).x;
+            const y = player.render?.interpY ?? player.get(modu.Transform2D).y;
+            const clientId = player.get(modu.Player).clientId;
             const isLocal = clientId === localId;
 
-            minimapCtx.fillStyle = color;
-            const mx = t.x * scaleX;
-            const my = t.y * scaleY;
-            minimapCtx.beginPath();
-            minimapCtx.arc(mx, my, isLocal ? 4 : 3, 0, Math.PI * 2);
-            minimapCtx.fill();
+            const colorStr = game.getString('color', sprite.color) || '#fff';
 
-            if (isLocal) {
-                minimapCtx.strokeStyle = '#fff';
-                minimapCtx.lineWidth = 1;
-                minimapCtx.beginPath();
-                minimapCtx.arc(mx, my, 6, 0, Math.PI * 2);
-                minimapCtx.stroke();
-            }
+            // Get aim direction (no interpolation - causes sync issues)
+            const aimDirX = shooter.aimDirX / DIR_SCALE;
+            const aimDirY = shooter.aimDirY / DIR_SCALE;
+
+            // Draw gun (rectangle from center pointing in aim direction)
+            const gunAngle = Math.atan2(aimDirY, aimDirX);
+
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(gunAngle);
+
+            // Gun body
+            ctx.fillStyle = '#333';
+            ctx.fillRect(0, -GUN_WIDTH / 2, GUN_LENGTH, GUN_WIDTH);
+
+            // Gun highlight
+            ctx.fillStyle = '#555';
+            ctx.fillRect(0, -GUN_WIDTH / 2, GUN_LENGTH, GUN_WIDTH / 3);
+
+            // Gun muzzle
+            ctx.fillStyle = '#222';
+            ctx.fillRect(GUN_LENGTH - 8, -GUN_WIDTH / 2 - 2, 8, GUN_WIDTH + 4);
+
+            ctx.restore();
+
+            // Player body (circle)
+            const gradient = ctx.createRadialGradient(
+                x - PLAYER_RADIUS * 0.3, y - PLAYER_RADIUS * 0.3, 0,
+                x, y, PLAYER_RADIUS
+            );
+            gradient.addColorStop(0, lightenColor(colorStr, 40));
+            gradient.addColorStop(0.7, colorStr);
+            gradient.addColorStop(1, darkenColor(colorStr, 30));
+
+            ctx.fillStyle = gradient;
+            ctx.beginPath();
+            ctx.arc(x, y, PLAYER_RADIUS, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Player outline
+            ctx.strokeStyle = darkenColor(colorStr, 50);
+            ctx.lineWidth = 3;
+            ctx.stroke();
+
+
+            // Health bar (above player)
+            const healthPercent = shooter.health / shooter.maxHealth;
+            const barWidth = PLAYER_RADIUS * 2;
+            const barHeight = 6;
+            const barY = y - PLAYER_RADIUS - 15;
+
+            // Background
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+            ctx.fillRect(x - barWidth / 2, barY, barWidth, barHeight);
+
+            // Health fill
+            let healthColor = '#4ade80';  // Green
+            if (healthPercent <= 0.5) healthColor = '#fbbf24';  // Yellow
+            if (healthPercent <= 0.25) healthColor = '#ef4444';  // Red
+
+            ctx.fillStyle = healthColor;
+            ctx.fillRect(x - barWidth / 2, barY, barWidth * healthPercent, barHeight);
+
+            // Border
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x - barWidth / 2, barY, barWidth, barHeight);
         }
 
-        const viewW = (width / camera.zoom) * scaleX;
-        const viewH = (height / camera.zoom) * scaleY;
-        const viewX = camX * scaleX - viewW / 2;
-        const viewY = camY * scaleY - viewH / 2;
+        ctx.restore();
 
-        minimapCtx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-        minimapCtx.lineWidth = 1;
-        minimapCtx.strokeRect(viewX, viewY, viewW, viewH);
-    }
-
-    return renderWithCamera;
+        // Update health display
+        if (localId !== null) {
+            const localPlayer = game.world.getEntityByClientId(localId);
+            if (localPlayer && !localPlayer.destroyed) {
+                const shooter = localPlayer.get(Shooter);
+                healthDisplay.textContent = `Health: ${shooter.health}`;
+            } else {
+                healthDisplay.textContent = 'RESPAWNING...';
+            }
+        }
+    };
 }

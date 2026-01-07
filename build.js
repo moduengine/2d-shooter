@@ -1,5 +1,5 @@
 /**
- * Build script for snake game
+ * Build script for 2D shooter game
  *
  * Features:
  * - Deterministic transform: converts Math.sqrt -> dSqrt, Math.random -> dRandom
@@ -103,7 +103,7 @@ const buildOptions = {
     bundle: true,
     outfile: 'dist/game.js',
     format: 'iife',
-    globalName: 'SnakeGame',
+    globalName: 'ShooterGame',
     sourcemap: true,
     target: 'es2020',
     plugins: [deterministicPlugin, cdnEnginePlugin],
@@ -150,8 +150,8 @@ async function build() {
                     res.end(data);
                 });
             });
-            server.listen(8081, () => {
-                console.log('[build] Dev server: http://localhost:8081');
+            server.listen(8083, () => {
+                console.log('[build] Dev server: http://localhost:8083');
             });
         }
     } else {

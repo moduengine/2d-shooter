@@ -1,29 +1,48 @@
 /**
- * Snake Game Types
+ * 2D Top-Down Shooter - TypeScript Types
  *
  * TypeScript interfaces for type safety across modules.
  */
 
 /**
- * Options for spawning a snake
+ * Options for spawning a player
  */
-export interface SpawnSnakeOptions {
+export interface SpawnPlayerOptions {
     clientId: string;
-}
-
-/**
- * Options for spawning food
- */
-export interface SpawnFoodOptions {
     x?: number;
     y?: number;
-    color?: number;
+    color?: string;
 }
 
 /**
- * Ranking entry for leaderboard
+ * Options for spawning a bullet
  */
-export interface RankEntry {
-    clientId: number;
-    length: number;
+export interface SpawnBulletOptions {
+    x: number;
+    y: number;
+    dirX: number;
+    dirY: number;
+    ownerId: number;
+    color: number;
+}
+
+/**
+ * Options for spawning a barricade
+ */
+export interface SpawnBarricadeOptions {
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+}
+
+/**
+ * Player input state
+ */
+export interface PlayerInputState {
+    moveX: number;
+    moveY: number;
+    aimX: number;
+    aimY: number;
+    shoot: boolean;
 }

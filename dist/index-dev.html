@@ -2,42 +2,74 @@
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Snake (Dev)</title>
+    <title>2D Top-Down Shooter (Dev)</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { background: #111; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; }
-        #game-container { position: relative; }
-        canvas { border: 2px solid #333; }
-        #minimap {
-            position: fixed;
-            bottom: 10px;
-            right: 10px;
-            border: 2px solid #555;
-            background: rgba(0, 0, 0, 0.7);
-            border-radius: 4px;
-            z-index: 100;
+        body {
+            background: #0f0f1a;
+            overflow: hidden;
+            font-family: 'Segoe UI', Arial, sans-serif;
         }
-        #stats {
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #game {
+            display: block;
+            cursor: crosshair;
+        }
+        #hud {
             position: fixed;
-            bottom: 10px;
-            left: 10px;
+            top: 20px;
+            left: 20px;
             color: #fff;
-            font-family: Arial, sans-serif;
-            font-size: 16px;
-            text-shadow: 1px 1px 2px #000;
+            font-size: 18px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
             z-index: 100;
         }
-        #stats .length { font-size: 20px; font-weight: bold; }
-        #stats .rank { color: #aaa; }
+        #health-display {
+            font-size: 24px;
+            font-weight: bold;
+            color: #4ade80;
+        }
+        #controls {
+            position: fixed;
+            bottom: 20px;
+            left: 20px;
+            color: #888;
+            font-size: 14px;
+            z-index: 100;
+        }
+        #controls h3 {
+            color: #aaa;
+            margin-bottom: 8px;
+        }
+        #controls div {
+            margin: 4px 0;
+        }
+        kbd {
+            background: #333;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-family: monospace;
+        }
     </style>
 </head>
 <body>
     <div id="game-container">
         <canvas id="game" width="1400" height="900"></canvas>
-        <canvas id="minimap" width="200" height="200"></canvas>
-        <div id="stats">
-            <div>Your length: <span class="length">0</span></div>
-            <div class="rank">Your rank: <span id="rank-text">- of -</span></div>
+        <div id="hud">
+            <div id="health-display">Health: 100</div>
+        </div>
+        <div id="controls">
+            <h3>Controls</h3>
+            <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> - Move</div>
+            <div><kbd>Mouse</kbd> - Aim</div>
+            <div><kbd>Left Click</kbd> - Shoot</div>
         </div>
     </div>
 

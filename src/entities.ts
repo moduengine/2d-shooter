@@ -23,12 +23,6 @@ import {
  * Direction values are scaled by DIR_SCALE (1000 = 1.0) for fixed-point math.
  */
 export const Shooter = modu.defineComponent('Shooter', {
-    // Aim direction (scaled by DIR_SCALE)
-    aimDirX: DIR_SCALE,  // Start aiming right
-    aimDirY: 0,
-    // Previous aim direction (kept for schema compatibility, not used)
-    prevAimDirX: DIR_SCALE,
-    prevAimDirY: 0,
     // Shoot cooldown
     shootCooldown: 0,
     // Health

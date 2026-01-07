@@ -209,9 +209,21 @@ export function createRenderer(
 
             const colorStr = game.getString('color', sprite.color) || '#fff';
 
-            // Get aim direction (no interpolation - causes sync issues)
-            const aimDirX = shooter.aimDirX / DIR_SCALE;
-            const aimDirY = shooter.aimDirY / DIR_SCALE;
+            // Get aim direction from input (not stored in component)
+            const playerInput = game.world.getInput(clientId);
+            let aimDirX = 1;  // Default: aim right
+            let aimDirY = 0;
+
+            if (playerInput?.aim) {
+                const aim = playerInput.aim;
+                if (Array.isArray(aim)) {
+                    aimDirX = (aim[0] || DIR_SCALE) / DIR_SCALE;
+                    aimDirY = (aim[1] || 0) / DIR_SCALE;
+                } else if (typeof aim === 'object') {
+                    aimDirX = (aim.x || DIR_SCALE) / DIR_SCALE;
+                    aimDirY = (aim.y || 0) / DIR_SCALE;
+                }
+            }
 
             // Draw gun (rectangle from center pointing in aim direction)
             const gunAngle = Math.atan2(aimDirY, aimDirX);

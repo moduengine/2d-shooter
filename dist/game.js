@@ -79,13 +79,6 @@ var ShooterGame = (() => {
   // src/entities.ts
   var modu = __toESM(require_modu_engine());
   var Shooter = modu.defineComponent("Shooter", {
-    // Aim direction (scaled by DIR_SCALE)
-    aimDirX: DIR_SCALE,
-    // Start aiming right
-    aimDirY: 0,
-    // Previous aim direction (kept for schema compatibility, not used)
-    prevAimDirX: DIR_SCALE,
-    prevAimDirY: 0,
     // Shoot cooldown
     shootCooldown: 0,
     // Health
@@ -252,26 +245,6 @@ var ShooterGame = (() => {
         } else {
           player.setVelocity(moveX * PLAYER_SPEED, moveY * PLAYER_SPEED);
         }
-        shooter.prevAimDirX = shooter.aimDirX;
-        shooter.prevAimDirY = shooter.aimDirY;
-        if (hasInput) {
-          const aim = playerInput.aim;
-          let aimDirX;
-          let aimDirY;
-          if (aim) {
-            if (Array.isArray(aim)) {
-              aimDirX = aim[0];
-              aimDirY = aim[1];
-            } else if (typeof aim === "object") {
-              aimDirX = aim.x;
-              aimDirY = aim.y;
-            }
-          }
-          if (typeof aimDirX === "number" && typeof aimDirY === "number" && isFinite(aimDirX) && isFinite(aimDirY) && (aimDirX !== 0 || aimDirY !== 0)) {
-            shooter.aimDirX = aimDirX | 0;
-            shooter.aimDirY = aimDirY | 0;
-          }
-        }
         const r = PLAYER_RADIUS;
         transform.x = Math.max(r, Math.min(WORLD_WIDTH - r, transform.x));
         transform.y = Math.max(r, Math.min(WORLD_HEIGHT - r, transform.y));
@@ -290,17 +263,29 @@ var ShooterGame = (() => {
         const shooter = player.get(Shooter);
         const isShooting = playerInput?.shoot === true || playerInput?.shoot?.pressed || playerInput?.shoot > 0;
         if (isShooting && shooter.shootCooldown <= 0) {
+          const aim = playerInput?.aim;
+          let aimDirX = DIR_SCALE;
+          let aimDirY = 0;
+          if (aim) {
+            if (Array.isArray(aim)) {
+              aimDirX = (aim[0] || DIR_SCALE) | 0;
+              aimDirY = (aim[1] || 0) | 0;
+            } else if (typeof aim === "object") {
+              aimDirX = (aim.x || DIR_SCALE) | 0;
+              aimDirY = (aim.y || 0) | 0;
+            }
+          }
           const transform = player.get(modu2.Transform2D);
           const sprite = player.get(modu2.Sprite);
-          const dirX = shooter.aimDirX / DIR_SCALE;
-          const dirY = shooter.aimDirY / DIR_SCALE;
+          const dirX = aimDirX / DIR_SCALE;
+          const dirY = aimDirY / DIR_SCALE;
           const bulletX = transform.x + dirX * GUN_LENGTH;
           const bulletY = transform.y + dirY * GUN_LENGTH;
           spawnBullet(game2, {
             x: bulletX,
             y: bulletY,
-            dirX: shooter.aimDirX,
-            dirY: shooter.aimDirY,
+            dirX: aimDirX,
+            dirY: aimDirY,
             ownerId: clientId,
             color: sprite.color
           });
@@ -497,8 +482,19 @@ var ShooterGame = (() => {
         const clientId = player.get(modu3.Player).clientId;
         const isLocal = clientId === localId;
         const colorStr = game2.getString("color", sprite.color) || "#fff";
-        const aimDirX = shooter.aimDirX / DIR_SCALE;
-        const aimDirY = shooter.aimDirY / DIR_SCALE;
+        const playerInput = game2.world.getInput(clientId);
+        let aimDirX = 1;
+        let aimDirY = 0;
+        if (playerInput?.aim) {
+          const aim = playerInput.aim;
+          if (Array.isArray(aim)) {
+            aimDirX = (aim[0] || DIR_SCALE) / DIR_SCALE;
+            aimDirY = (aim[1] || 0) / DIR_SCALE;
+          } else if (typeof aim === "object") {
+            aimDirX = (aim.x || DIR_SCALE) / DIR_SCALE;
+            aimDirY = (aim.y || 0) / DIR_SCALE;
+          }
+        }
         const gunAngle = Math.atan2(aimDirY, aimDirX);
         ctx.save();
         ctx.translate(x, y);

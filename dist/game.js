@@ -100,6 +100,12 @@ var ShooterGame = (() => {
     width: BARRICADE_WIDTH,
     height: BARRICADE_HEIGHT
   });
+  var RespawnTimer = modu.defineComponent("RespawnTimer", {
+    // The client ID (numeric, interned) of the player to respawn
+    clientId: 0,
+    // Remaining ticks until respawn
+    ticksRemaining: 0
+  });
   function defineEntities(game2) {
     game2.defineEntity("player").with(modu.Transform2D).with(modu.Sprite, { shape: modu.SHAPE_CIRCLE, radius: PLAYER_RADIUS, layer: 2 }).with(modu.Body2D, {
       shapeType: modu.SHAPE_CIRCLE,
@@ -125,10 +131,12 @@ var ShooterGame = (() => {
       bodyType: modu.BODY_STATIC
     }).with(Barricade).register();
     game2.defineEntity("camera").with(modu.Camera2D, { smoothing: 0.15 }).syncNone().register();
+    game2.defineEntity("respawn-timer").with(RespawnTimer).register();
   }
 
   // src/systems.ts
   var modu2 = __toESM(require_modu_engine());
+  var onPlayerDeathCallback = null;
   function hashString(str) {
     let hash = 0;
     for (let i = 0; i < str.length; i++) {
@@ -170,12 +178,13 @@ var ShooterGame = (() => {
     const color = game2.internString("color", colorStr);
     const spawnX = options.x ?? 200 + (hash >>> 0) % (WORLD_WIDTH - 400);
     const spawnY = options.y ?? 200 + (hash >>> 16 ^ hash) % (WORLD_HEIGHT - 400);
-    return game2.spawn("player", {
+    const player = game2.spawn("player", {
       x: spawnX,
       y: spawnY,
       clientId: options.clientId,
       color
     });
+    return player;
   }
   function spawnBullet(game2, options) {
     const bullet = game2.spawn("bullet", {
@@ -214,6 +223,9 @@ var ShooterGame = (() => {
     if (!player || player.destroyed)
       return;
     player.destroy();
+    if (onPlayerDeathCallback) {
+      onPlayerDeathCallback(clientId);
+    }
   }
   function setupSystems(game2) {
     game2.addSystem(() => {
@@ -310,7 +322,8 @@ var ShooterGame = (() => {
       }
     }, { phase: "update" });
   }
-  function setupCollisions(game2, physics2) {
+  function setupCollisions(game2, physics2, onPlayerDeath) {
+    onPlayerDeathCallback = onPlayerDeath || null;
     physics2.onCollision("bullet", "player", (bullet, player) => {
       if (bullet.destroyed || player.destroyed)
         return;
@@ -571,6 +584,8 @@ var ShooterGame = (() => {
     const clientId = game.localClientId;
     if (!clientId || typeof clientId !== "string")
       return null;
+    if (clientId.startsWith("local-"))
+      return null;
     return game.internClientId(clientId);
   }
   function ensureCameraEntity() {
@@ -639,38 +654,46 @@ var ShooterGame = (() => {
       bindings: [() => mouseDown]
     });
   }
-  var respawnTimers = /* @__PURE__ */ new Map();
   var RESPAWN_DELAY = 180;
+  function startRespawnTimer(clientId) {
+    for (const timer2 of game.query("respawn-timer")) {
+      if (timer2.destroyed)
+        continue;
+      if (timer2.get(RespawnTimer).clientId === clientId)
+        return;
+    }
+    const timer = game.spawn("respawn-timer");
+    timer.get(RespawnTimer).clientId = clientId;
+    timer.get(RespawnTimer).ticksRemaining = RESPAWN_DELAY;
+  }
+  function cancelRespawnTimer(clientId) {
+    for (const timer of game.query("respawn-timer")) {
+      if (timer.destroyed)
+        continue;
+      if (timer.get(RespawnTimer).clientId === clientId) {
+        timer.destroy();
+        return;
+      }
+    }
+  }
   function setupRespawnSystem() {
     game.addSystem(() => {
-      const connectedClients = game.getClients();
-      for (const player of game.query("player")) {
-        if (player.destroyed)
+      const timers = [...game.query("respawn-timer")].sort((a, b) => a.eid - b.eid);
+      for (const timer of timers) {
+        if (timer.destroyed)
           continue;
-        const playerComp = player.get(modu4.Player);
-        const clientIdStr = game.getClientIdString(playerComp.clientId);
-        if (clientIdStr && !connectedClients.includes(clientIdStr)) {
-          console.log("[2dshooter] Removing orphaned player for disconnected client:", clientIdStr);
-          player.destroy();
-          respawnTimers.delete(clientIdStr);
-        }
-      }
-      for (const [clientIdStr, timer] of respawnTimers) {
-        if (timer > 0) {
-          respawnTimers.set(clientIdStr, timer - 1);
+        const timerComp = timer.get(RespawnTimer);
+        if (timerComp.ticksRemaining > 0) {
+          timerComp.ticksRemaining--;
         } else {
-          respawnTimers.delete(clientIdStr);
-          spawnPlayer(game, { clientId: clientIdStr });
-          console.log("[2dshooter] Respawned player:", clientIdStr);
-        }
-      }
-      const localId = getLocalClientId();
-      if (localId !== null) {
-        const localPlayer = game.world.getEntityByClientId(localId);
-        const localClientStr = game.getClientIdString(localId);
-        if (localClientStr && !localPlayer && !respawnTimers.has(localClientStr)) {
-          respawnTimers.set(localClientStr, RESPAWN_DELAY);
-          console.log("[2dshooter] Player died, respawning in 3 seconds");
+          const clientIdStr = game.getClientIdString(timerComp.clientId);
+          timer.destroy();
+          if (clientIdStr) {
+            const existing = game.world.getEntityByClientId(timerComp.clientId);
+            if (!existing || existing.destroyed) {
+              spawnPlayer(game, { clientId: clientIdStr });
+            }
+          }
         }
       }
     }, { phase: "update" });
@@ -694,7 +717,7 @@ var ShooterGame = (() => {
     input = game.addPlugin(modu4.InputPlugin, canvas);
     window.game = game;
     defineEntities(game);
-    setupCollisions(game, physics);
+    setupCollisions(game, physics, startRespawnTimer);
     setupSystems(game);
     setupRespawnSystem();
     cameraEntity = game.spawn("camera");
@@ -703,17 +726,6 @@ var ShooterGame = (() => {
     cam.y = WORLD_HEIGHT / 2;
     renderer.camera = cameraEntity;
     setupInput();
-    game.addSystem(() => {
-      const localId = getLocalClientId();
-      if (localId === null)
-        return;
-      const localPlayer = game.world.getEntityByClientId(localId);
-      if (!localPlayer || localPlayer.destroyed) {
-        return;
-      }
-      const localInput = input.getAll();
-      game.world.setInput(localId, localInput);
-    }, { phase: "input" });
     renderer.render = createRenderer(
       game,
       renderer,
@@ -724,30 +736,30 @@ var ShooterGame = (() => {
     );
     game.connect("2dshooter-v1", {
       onRoomCreate() {
-        console.log("[2dshooter] Room created, generating map");
         generateMap(game);
       },
       onConnect(clientId) {
-        console.log("[2dshooter] Player connected:", clientId);
-        spawnPlayer(game, { clientId });
-        if (clientId === game.localClientId) {
-          const player = game.getEntityByClientId(clientId);
-          if (player) {
-            const t = player.get(modu4.Transform2D);
-            const cam2 = ensureCameraEntity().get(modu4.Camera2D);
-            cam2.x = t.x;
-            cam2.y = t.y;
-          }
+        const numericId = game.internClientId(clientId);
+        const existingPlayer = game.world.getEntityByClientId(numericId);
+        const isLocal = clientId === game.localClientId;
+        let player = existingPlayer;
+        if (!player || player.destroyed) {
+          player = spawnPlayer(game, { clientId });
+        }
+        if (isLocal && player) {
+          const t = player.get(modu4.Transform2D);
+          const cam2 = ensureCameraEntity().get(modu4.Camera2D);
+          cam2.x = t.x;
+          cam2.y = t.y;
         }
       },
       onDisconnect(clientId) {
-        console.log("[2dshooter] Player disconnected:", clientId);
         const internedId = game.internClientId(clientId);
         const player = game.world.getEntityByClientId(internedId);
         if (player && !player.destroyed) {
           player.destroy();
         }
-        respawnTimers.delete(clientId);
+        cancelRespawnTimer(internedId);
       }
     });
     modu4.enableDebugUI(game);

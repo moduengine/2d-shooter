@@ -54,6 +54,18 @@ export const Barricade = modu.defineComponent('Barricade', {
     height: BARRICADE_HEIGHT,
 });
 
+/**
+ * RespawnTimer component - tracks pending respawns as synced entities.
+ * This replaces the local respawnTimers Map which caused desync because
+ * local state is not synchronized between clients during rollback.
+ */
+export const RespawnTimer = modu.defineComponent('RespawnTimer', {
+    // The client ID (numeric, interned) of the player to respawn
+    clientId: 0,
+    // Remaining ticks until respawn
+    ticksRemaining: 0,
+});
+
 // ============================================
 // Entity Definitions
 // ============================================
@@ -107,5 +119,10 @@ export function defineEntities(game: modu.Game): void {
     game.defineEntity('camera')
         .with(modu.Camera2D, { smoothing: 0.15 })
         .syncNone()
+        .register();
+
+    // Respawn timer entity - synced to track pending respawns deterministically
+    game.defineEntity('respawn-timer')
+        .with(RespawnTimer)
         .register();
 }

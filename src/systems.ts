@@ -21,8 +21,14 @@ import {
     BARRICADE_WIDTH,
     BARRICADE_HEIGHT,
 } from './constants';
-import { Shooter, Bullet, Barricade } from './entities';
+import { Shooter, Bullet, Barricade, RespawnTimer } from './entities';
 import { SpawnPlayerOptions, SpawnBulletOptions, SpawnBarricadeOptions } from './types';
+
+// Callback type for player death notification
+export type OnPlayerDeathCallback = (clientId: number) => void;
+
+// Module-level callback set by setupCollisions
+let onPlayerDeathCallback: OnPlayerDeathCallback | null = null;
 
 // ============================================
 // Helper Functions
@@ -97,12 +103,14 @@ export function spawnPlayer(game: modu.Game, options: SpawnPlayerOptions): modu.
     const spawnX = options.x ?? (200 + ((hash >>> 0) % (WORLD_WIDTH - 400)));
     const spawnY = options.y ?? (200 + ((hash >>> 16 ^ hash) % (WORLD_HEIGHT - 400)));
 
-    return game.spawn('player', {
+    const player = game.spawn('player', {
         x: spawnX,
         y: spawnY,
         clientId: options.clientId,
         color,
     });
+
+    return player;
 }
 
 /**
@@ -153,7 +161,9 @@ export function spawnBarricade(game: modu.Game, options: SpawnBarricadeOptions):
 }
 
 /**
- * Kill a player (respawn them)
+ * Kill a player and trigger respawn timer.
+ * The callback creates a synced RespawnTimer entity so all clients
+ * will respawn the player at the same frame.
  */
 export function killPlayer(game: modu.Game, clientId: number): void {
     const player = game.world.getEntityByClientId(clientId);
@@ -162,8 +172,11 @@ export function killPlayer(game: modu.Game, clientId: number): void {
     // Destroy the player entity
     player.destroy();
 
-    // Respawn after a short delay (handled by game connection logic)
-    // For now, we just destroy - respawn is handled by the game
+    // Notify callback to start respawn timer
+    // This creates a synced entity so all clients respawn at the same frame
+    if (onPlayerDeathCallback) {
+        onPlayerDeathCallback(clientId);
+    }
 }
 
 // ============================================
@@ -171,6 +184,7 @@ export function killPlayer(game: modu.Game, clientId: number): void {
 // ============================================
 
 export function setupSystems(game: modu.Game): void {
+
     // Player movement and aiming system
     game.addSystem(() => {
         const players = getPlayersGrouped(game);
@@ -324,7 +338,14 @@ export function setupSystems(game: modu.Game): void {
 // Collision Handlers
 // ============================================
 
-export function setupCollisions(game: modu.Game, physics: modu.Physics2DSystem): void {
+export function setupCollisions(
+    game: modu.Game,
+    physics: modu.Physics2DSystem,
+    onPlayerDeath?: OnPlayerDeathCallback
+): void {
+    // Store callback for use in killPlayer
+    onPlayerDeathCallback = onPlayerDeath || null;
+
     // Bullet hits player (not owner)
     physics.onCollision('bullet', 'player', (bullet, player) => {
         if (bullet.destroyed || player.destroyed) return;

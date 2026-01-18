@@ -11,7 +11,7 @@
 
 import * as modu from 'modu-engine';
 import { WORLD_WIDTH, WORLD_HEIGHT, DIR_SCALE } from './constants';
-import { defineEntities } from './entities';
+import { defineEntities, RespawnTimer } from './entities';
 import {
     setupSystems,
     setupCollisions,
@@ -46,6 +46,8 @@ let mouseDown = false;
 function getLocalClientId(): number | null {
     const clientId = game.localClientId;
     if (!clientId || typeof clientId !== 'string') return null;
+    // Don't intern temporary local clientIds - they're placeholders before real connection
+    if (clientId.startsWith('local-')) return null;
     return game.internClientId(clientId);
 }
 
@@ -150,46 +152,66 @@ function setupInput(): void {
 // Respawn System
 // ============================================
 
-// Track respawn timers
-const respawnTimers = new Map<string, number>();
 const RESPAWN_DELAY = 180;  // 3 seconds at 60fps
 
+/**
+ * Start a respawn timer for a player.
+ * Creates a synced RespawnTimer entity instead of using local state.
+ * This is CRITICAL for determinism - local Maps don't sync and cause desync.
+ */
+function startRespawnTimer(clientId: number): void {
+    // Check if timer already exists for this client
+    for (const timer of game.query('respawn-timer')) {
+        if (timer.destroyed) continue;
+        if (timer.get(RespawnTimer).clientId === clientId) return;
+    }
+
+    // Create a synced respawn timer entity
+    const timer = game.spawn('respawn-timer');
+    timer.get(RespawnTimer).clientId = clientId;
+    timer.get(RespawnTimer).ticksRemaining = RESPAWN_DELAY;
+}
+
+/**
+ * Cancel respawn timer for a client (on disconnect).
+ */
+function cancelRespawnTimer(clientId: number): void {
+    for (const timer of game.query('respawn-timer')) {
+        if (timer.destroyed) continue;
+        if (timer.get(RespawnTimer).clientId === clientId) {
+            timer.destroy();
+            return;
+        }
+    }
+}
+
+/**
+ * Respawn system - processes RespawnTimer entities deterministically.
+ * All clients iterate the same synced entities, so respawns happen at the same frame.
+ */
 function setupRespawnSystem(): void {
     game.addSystem(() => {
-        // Clean up player entities for disconnected clients
-        const connectedClients = game.getClients();
-        for (const player of game.query('player')) {
-            if (player.destroyed) continue;
-            const playerComp = player.get(modu.Player);
-            const clientIdStr = game.getClientIdString(playerComp.clientId);
-            if (clientIdStr && !connectedClients.includes(clientIdStr)) {
-                console.log('[2dshooter] Removing orphaned player for disconnected client:', clientIdStr);
-                player.destroy();
-                respawnTimers.delete(clientIdStr);
-            }
-        }
+        // Sort timers by eid for deterministic iteration order
+        const timers = [...game.query('respawn-timer')].sort((a, b) => a.eid - b.eid);
 
-        // Check for players that need respawning
-        for (const [clientIdStr, timer] of respawnTimers) {
-            if (timer > 0) {
-                respawnTimers.set(clientIdStr, timer - 1);
+        for (const timer of timers) {
+            if (timer.destroyed) continue;
+            const timerComp = timer.get(RespawnTimer);
+
+            if (timerComp.ticksRemaining > 0) {
+                timerComp.ticksRemaining--;
             } else {
-                // Time to respawn
-                respawnTimers.delete(clientIdStr);
-                spawnPlayer(game, { clientId: clientIdStr });
-                console.log('[2dshooter] Respawned player:', clientIdStr);
-            }
-        }
+                // Time to respawn - get client ID string and spawn
+                const clientIdStr = game.getClientIdString(timerComp.clientId);
+                timer.destroy();
 
-        // Check if any connected players are missing their entity
-        const localId = getLocalClientId();
-        if (localId !== null) {
-            const localPlayer = game.world.getEntityByClientId(localId);
-            const localClientStr = game.getClientIdString(localId);
-            if (localClientStr && !localPlayer && !respawnTimers.has(localClientStr)) {
-                // Player died, start respawn timer
-                respawnTimers.set(localClientStr, RESPAWN_DELAY);
-                console.log('[2dshooter] Player died, respawning in 3 seconds');
+                if (clientIdStr) {
+                    // Only spawn if player doesn't already exist
+                    const existing = game.world.getEntityByClientId(timerComp.clientId);
+                    if (!existing || existing.destroyed) {
+                        spawnPlayer(game, { clientId: clientIdStr });
+                    }
+                }
             }
         }
     }, { phase: 'update' });
@@ -228,7 +250,7 @@ export function initGame(): void {
 
     // Setup game
     defineEntities(game);
-    setupCollisions(game, physics);
+    setupCollisions(game, physics, startRespawnTimer);
     setupSystems(game);
     setupRespawnSystem();
 
@@ -242,36 +264,21 @@ export function initGame(): void {
     // Setup input
     setupInput();
 
-    // Setup client-side prediction: Apply local input immediately for responsive movement
-    // This runs in the 'input' phase BEFORE the update systems, so movement feels instant
+    // NOTE: Client-side prediction (CSP) is DISABLED.
     //
-    // CRITICAL: We must NOT apply CSP until the local player entity exists AND has been
-    // synchronized with the server. When joining an existing game:
-    // 1. The server sends a snapshot with the player entity spawned
-    // 2. The client loads this snapshot
-    // 3. Only AFTER the entity exists should we apply local input
+    // CSP was causing desync because:
+    // 1. Server sends TICK with inputs (including shoot)
+    // 2. Engine calls processInput -> world.setInput (server input stored)
+    // 3. world.tick() runs systems including CSP in 'input' phase
+    // 4. CSP calls world.setInput which OVERWRITES server input
+    // 5. If CSP input differs from server input -> DESYNC
     //
-    // Without this guard, the CSP system would apply input BEFORE the server has the entity,
-    // causing divergence because the server's movement system wouldn't find any input.
-    game.addSystem(() => {
-        const localId = getLocalClientId();
-        if (localId === null) return;
-
-        // IMPORTANT: Only apply CSP if the local player entity exists in the world.
-        // This prevents applying input before the player is spawned on the server.
-        const localPlayer = game.world.getEntityByClientId(localId);
-        if (!localPlayer || localPlayer.destroyed) {
-            // Player entity doesn't exist yet - don't apply CSP
-            // The server will spawn the player and we'll receive the snapshot
-            return;
-        }
-
-        // Get all input from InputPlugin (now properly returns integer move values)
-        const localInput = input.getAll();
-
-        // Apply it directly to the world's input registry for this frame
-        game.world.setInput(localId, localInput);
-    }, { phase: 'input' });
+    // True CSP requires rollback/replay which this engine doesn't support.
+    // Without CSP, input has ~50ms latency (1 tick at 20Hz) which is acceptable.
+    //
+    // If we want CSP in the future, it must:
+    // - Run in render loop between ticks (not during tick)
+    // - Properly rollback/replay when server input arrives
 
     // Setup custom renderer
     renderer.render = createRenderer(
@@ -286,32 +293,35 @@ export function initGame(): void {
     // Connect to game server
     game.connect('2dshooter-v1', {
         onRoomCreate() {
-            console.log('[2dshooter] Room created, generating map');
             generateMap(game);
         },
         onConnect(clientId: string) {
-            console.log('[2dshooter] Player connected:', clientId);
-            spawnPlayer(game, { clientId });
+            const numericId = game.internClientId(clientId);
+            const existingPlayer = game.world.getEntityByClientId(numericId);
+            const isLocal = clientId === game.localClientId;
+
+            let player = existingPlayer;
+            if (!player || player.destroyed) {
+                // Spawn new player only if they don't exist
+                player = spawnPlayer(game, { clientId });
+            }
 
             // Center camera on local player
-            if (clientId === game.localClientId) {
-                const player = game.getEntityByClientId(clientId);
-                if (player) {
-                    const t = player.get(modu.Transform2D);
-                    const cam = ensureCameraEntity().get(modu.Camera2D);
-                    cam.x = t.x;
-                    cam.y = t.y;
-                }
+            if (isLocal && player) {
+                const t = player.get(modu.Transform2D);
+                const cam = ensureCameraEntity().get(modu.Camera2D);
+                cam.x = t.x;
+                cam.y = t.y;
             }
         },
         onDisconnect(clientId: string) {
-            console.log('[2dshooter] Player disconnected:', clientId);
             const internedId = game.internClientId(clientId);
             const player = game.world.getEntityByClientId(internedId);
             if (player && !player.destroyed) {
                 player.destroy();
             }
-            respawnTimers.delete(clientId);
+            // Cancel any pending respawn timer for this client
+            cancelRespawnTimer(internedId);
         }
     });
 

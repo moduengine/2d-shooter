@@ -7,9 +7,10 @@
  * - Source maps for debugging
  *
  * Usage:
- *   node build.js           # Build once
- *   node build.js --watch   # Watch mode
- *   node build.js --watch --serve  # Watch + dev server
+ *   node build.js                        # Build once
+ *   node build.js --watch                # Watch mode
+ *   node build.js --watch --serve        # Watch + dev server (local engine)
+ *   node build.js --watch --serve --prod # Watch + prod server (CDN engine)
  */
 
 const esbuild = require('esbuild');
@@ -117,6 +118,7 @@ async function build() {
     const args = process.argv.slice(2);
     const watch = args.includes('--watch');
     const serve = args.includes('--serve');
+    const prod = args.includes('--prod');
 
     if (!fs.existsSync('dist')) {
         fs.mkdirSync('dist');
@@ -129,9 +131,10 @@ async function build() {
 
         if (serve) {
             const http = require('http');
+            const indexFile = prod ? '/index.html' : '/index-dev.html';
             const server = http.createServer((req, res) => {
-                // Serve index-dev.html for root path
-                let filePath = req.url === '/' ? '/index-dev.html' : req.url;
+                // Serve appropriate index file for root path
+                let filePath = req.url === '/' ? indexFile : req.url;
                 const fullPath = path.join('dist', filePath);
                 const ext = path.extname(fullPath);
                 const contentTypes = {
@@ -151,7 +154,8 @@ async function build() {
                 });
             });
             server.listen(8083, () => {
-                console.log('[build] Dev server: http://localhost:8083');
+                console.log(`[build] ${prod ? 'Prod' : 'Dev'} server: http://localhost:8083`);
+                if (prod) console.log('[build] Using Modu engine from CDN');
             });
         }
     } else {

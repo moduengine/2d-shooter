@@ -6,6 +6,7 @@
     "build": "node build.js",
     "watch": "node build.js --watch",
     "dev": "node build.js --watch --serve",
+    "prod": "node build.js --watch --serve --prod",
     "test": "node tests/test-determinism.js"
   },
   "devDependencies": {

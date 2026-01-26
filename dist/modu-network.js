@@ -673,9 +673,11 @@ var moduNetwork = (() => {
             if (!connected || !ws || ws.readyState !== 1) return;
             if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
               const binary = data instanceof Uint8Array ? data : new Uint8Array(data);
-              const wrapper = new Uint8Array(1 + binary.length);
+              const wrapper = new Uint8Array(1 + 4 + binary.length);
+              const view = new DataView(wrapper.buffer);
               wrapper[0] = 32;
-              wrapper.set(binary, 1);
+              view.setUint32(1, currentFrame, true);
+              wrapper.set(binary, 5);
               bytesOut += wrapper.length;
               ws.send(wrapper);
               return;

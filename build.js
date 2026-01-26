@@ -133,8 +133,9 @@ async function build() {
             const http = require('http');
             const indexFile = prod ? '/index.html' : '/index-dev.html';
             const server = http.createServer((req, res) => {
-                // Serve appropriate index file for root path
-                let filePath = req.url === '/' ? indexFile : req.url;
+                // Strip query string and serve appropriate file
+                const urlPath = req.url.split('?')[0];
+                let filePath = urlPath === '/' ? indexFile : urlPath;
                 const fullPath = path.join('dist', filePath);
                 const ext = path.extname(fullPath);
                 const contentTypes = {
